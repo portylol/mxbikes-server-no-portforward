@@ -6,6 +6,10 @@
 /Microsoft.Web.WebView2.WinForms.dll
 /WebView2Loader.dll
 /dist/
+/ingame-plugin/build/
+/ingame-plugin/dist/
+/plugin/
+/testrider.on
 # your own server data, never in the repository
 config.json
 config.json.bak

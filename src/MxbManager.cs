@@ -1,4 +1,4 @@
-// MXB Server Manager - monitors and manages an MX Bikes dedicated server.
+﻿// MXB Server Manager - monitors and manages an MX Bikes dedicated server.
 // Compile with build.bat (uses the .NET Framework 4 C# compiler that ships with Windows).
 using System;
 using System.Collections.Generic;
@@ -49,6 +49,12 @@ namespace MxbManager
         public string KickAnnounce = "{name} was kicked by {admin}|Reason: {reason}";
         public string BanAnnounce = "{name} was {type} by {admin}|Reason: {reason}|Expires: {expires}";
         public bool AlwaysAnnounceBans = true;   // show type, length and reason in chat for every ban of an online player
+        // timed chat messages (Settings → Chat Messages)
+        public bool ChatMessagesOn = false;
+        public List<string> ChatMessages = new List<string>();
+        public int ChatMessageMinutes = 10;
+        public bool ChatMessagesRandom = true;
+        public bool ChatMessagesNeedPlayers = true;
         public int PunishDelaySec = 5;           // seconds between the chat notice and the kick/ban, so the player can read it
         public string DefaultAdmin = "Admin";    // admin name used for console commands (!warn, !tempban, ...)
         // Banned players who try to join: let them in for a few seconds, show why in chat, then remove them.
@@ -94,6 +100,7 @@ namespace MxbManager
         public List<string> LogDisabled = new List<string>();   // log kinds not written to disk (see Log.Kinds)
         public bool TrackRaceStats = false;     // no longer used (race stats were removed); kept so old config files load
         public DiscordConfig Discord = new DiscordConfig();
+        public PluginConfig Plugin = new PluginConfig();
     }
 
     public static class U
@@ -364,7 +371,7 @@ namespace MxbManager
     }
 
     // ------------------------------------------------------------------ console log & players
-    public class LogLine { public long Id; public long T; public string Cat; public string Text; }
+    public class LogLine { public long Id; public long T; public string Cat; public string Text; public string Who; public string Flags = ""; public bool Hidden; }   // Who: chat sender; Flags: f = word filter, m = muted
 
     public class OnlinePlayer
     {
@@ -386,14 +393,24 @@ namespace MxbManager
         public List<Sanction> Sanctions = new List<Sanction>();
         public List<NameUse> NameHistory = new List<NameUse>();
         public List<SessionRec> Sessions = new List<SessionRec>();
+        // laps, from the MXB In-game Plugin: Tracks = laps ridden on this server only (sent by the plugin lap by lap while they ride
+        // here, on the track the server is running). PluginSeen: their plugin was last in touch. Nothing from other servers is kept.
+        public Dictionary<string, TrackRec> Tracks = new Dictionary<string, TrackRec>();
+        public List<ResultRec> Results = new List<ResultRec>();   // race results on this server, as their plugin reports them (newest last, last 60)
+        public long PluginSeen;
     }
+
+    public class TrackRec { public int Laps; public int Best; public string Bike; public long Last; }
+    public class RideRow { public string Server; public string Track; public int Laps; public int Best; public string Date; }
 
     public class NameUse { public string Name; public long First; public long Last; public int Count; }
 
+    public class ResultRec { public long T; public string Track; public string Session; public int Pos; public int Of; public int Best; public int Laps; }
     public class SessionRec
     {
         public long Join; public long Leave; public string Name; public int Num; public bool Spectator; public string Reason;
         public long BytesIn; public long BytesOut;
+        public string Track; public int Laps; public int Best;   // from the plugin (laps ridden in this session); Track also without it
     }
 
     // Action: warn, kick, ban-session, ban-temp, ban-perm, unban, unwarn, game-kick, game-ban, cheat
@@ -414,7 +431,7 @@ namespace MxbManager
         public static Dictionary<string, PlayerRecord> History = new Dictionary<string, PlayerRecord>();
         public static string Session = "";
         public static string CurrentTrack;
-        public static event Action<string, string> LineAdded;   // category, text (Discord logging)
+        public static event Action<string, string, long> LineAdded;   // category, text, line id (Discord logging)
         public static int ReportedClients = -1;
         static string historyFile;
         static bool historyDirty;
@@ -439,6 +456,8 @@ namespace MxbManager
                 if (r.Names == null) r.Names = new List<string>();
                 if (r.Sanctions == null) r.Sanctions = new List<Sanction>();
                 if (r.Sessions == null) r.Sessions = new List<SessionRec>();
+                if (r.Tracks == null) r.Tracks = new Dictionary<string, TrackRec>();
+                if (r.Results == null) r.Results = new List<ResultRec>();
                 if (r.NameHistory == null) r.NameHistory = new List<NameUse>();
                 if (r.NameHistory.Count == 0) foreach (var n in r.Names) r.NameHistory.Add(new NameUse { Name = n, First = r.FirstSeen, Last = r.LastSeen, Count = 1 });
                 foreach (var s in r.Sanctions) { if (s.Id == null) s.Id = System.Guid.NewGuid().ToString("N").Substring(0, 10); if (s.Guid == null) s.Guid = r.Guid; if (s.Source == null) s.Source = "manager"; if (s.Action == "ban") s.Action = "ban-perm"; if (s.Action == "ban (until restart)") s.Action = "ban-session"; }
@@ -448,6 +467,97 @@ namespace MxbManager
 
         public static PlayerRecord GetRecord(string guid) { lock (lines) { PlayerRecord r; return guid != null && History.TryGetValue(guid, out r) ? r : null; } }
         public static void MarkDirty() { lock (lines) historyDirty = true; }
+
+        /// <summary>A lap the plugin timed for an online rider, on the track the server is running now.</summary>
+        public static bool AddLap(string guid, string track, int ms, bool valid, string bike)
+        {
+            if (string.IsNullOrEmpty(guid) || string.IsNullOrEmpty(track)) return false;
+            lock (lines)
+            {
+                PlayerRecord r; if (!History.TryGetValue(guid, out r)) return false;
+                if (r.Tracks == null) r.Tracks = new Dictionary<string, TrackRec>();
+                TrackRec t; if (!r.Tracks.TryGetValue(track, out t)) { if (r.Tracks.Count >= 300) return false; t = new TrackRec(); r.Tracks[track] = t; }
+                t.Laps++; t.Last = U.Now();
+                if (valid && ms > 0 && (t.Best <= 0 || ms < t.Best)) { t.Best = ms; t.Bike = bike; }
+                var s = r.Sessions.LastOrDefault(x => x.Leave == 0);
+                if (s != null)
+                {
+                    if (string.IsNullOrEmpty(s.Track)) s.Track = track;
+                    s.Laps++;
+                    if (valid && ms > 0 && (s.Best <= 0 || ms < s.Best)) s.Best = ms;
+                }
+                historyDirty = true;
+                return true;
+            }
+        }
+
+        /// <summary>What a rider chose to share with other riders' menus (their plugin's "Share my all-server stats"): their riding history on
+        /// every server and race results, from their own plugin. Memory only (never saved, never shown in this panel or on Discord);
+        /// gone when they leave or turn sharing off.</summary>
+        public class SharedStats { public List<RideRow> Rides = new List<RideRow>(); public List<string> Results = new List<string>(); }
+        static readonly Dictionary<string, SharedStats> shared = new Dictionary<string, SharedStats>();
+        public static void SetShared(string guid, int part, bool share, List<RideRow> rows, List<string> results)
+        {
+            lock (lines)
+            {
+                PlayerRecord r; if (string.IsNullOrEmpty(guid) || !History.TryGetValue(guid, out r)) return;
+                r.PluginSeen = U.Now();
+                if (!share) { shared.Remove(guid); return; }
+                SharedStats s; if (part <= 1 || !shared.TryGetValue(guid, out s)) { s = new SharedStats(); shared[guid] = s; }
+                foreach (var x in rows) if (s.Rides.Count < 120) s.Rides.Add(x);
+                foreach (var x in results) if (s.Results.Count < 12) s.Results.Add(x);
+                if (shared.Count > 500) shared.Remove(shared.Keys.First());
+            }
+        }
+        public static SharedStats SharedOf(string guid) { lock (lines) { SharedStats s; return guid != null && shared.TryGetValue(guid, out s) ? s : null; } }
+        public static void UnshareAll(string guid) { lock (lines) shared.Remove(guid ?? ""); }
+
+        /// <summary>A race result their plugin reports for a session ridden on this server.</summary>
+        public static bool AddResult(string guid, string track, string session, int pos, int of, int best, int laps)
+        {
+            if (string.IsNullOrEmpty(guid) || pos < 1 || of < 1 || pos > of || of > 200 || laps < 1) return false;
+            lock (lines)
+            {
+                PlayerRecord r; if (!History.TryGetValue(guid, out r)) return false;
+                if (r.Results == null) r.Results = new List<ResultRec>();
+                long now = U.Now();
+                var last = r.Results.LastOrDefault();
+                if (last != null && last.Track == track && last.Session == session && now - last.T < 600000) r.Results.Remove(last);   // the same session's result, updated
+                r.Results.Add(new ResultRec { T = now, Track = track, Session = session, Pos = pos, Of = of, Best = best > 0 ? best : 0, Laps = laps });
+                if (r.Results.Count > 60) r.Results.RemoveRange(0, r.Results.Count - 60);
+                historyDirty = true;
+                return true;
+            }
+        }
+        public static List<ResultRec> ResultRows(PlayerRecord r, int max)
+        {
+            lock (lines) return (r == null || r.Results == null) ? new List<ResultRec>() : Enumerable.Reverse(r.Results).OrderByDescending(x => x.T).Take(max).ToList();
+        }
+
+        public static void PluginSeenNow(string guid)
+        {
+            lock (lines) { PlayerRecord r; if (guid != null && History.TryGetValue(guid, out r) && U.Now() - r.PluginSeen > 60000) { r.PluginSeen = U.Now(); historyDirty = true; } }
+        }
+
+        public static string FmtLap(int ms)
+        {
+            if (ms <= 0) return "-";
+            return (ms / 60000) + ":" + ((ms / 1000) % 60).ToString("00") + "." + (ms % 1000).ToString("000");
+        }
+
+        /// <summary>A rider's tracks on this server (timed by their plugin here), most recent first.</summary>
+        public static List<RideRow> TrackRows(PlayerRecord r, int max)
+        {
+            var res = new List<RideRow>();
+            if (r == null) return res;
+            lock (lines)
+            {
+                foreach (var kv in (r.Tracks ?? new Dictionary<string, TrackRec>()).OrderByDescending(x => x.Value.Last).Take(max))
+                    res.Add(new RideRow { Server = string.IsNullOrWhiteSpace(Program.Cfg.JoinName) ? "This server" : Program.Cfg.JoinName, Track = kv.Key, Laps = kv.Value.Laps, Best = kv.Value.Best,
+                        Date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(kv.Value.Last).ToLocalTime().ToString("yyyy-MM-dd") });
+            }
+            return res;
+        }
         public static object Sync { get { return lines; } }
 
         public static void AddSessionTraffic(string name, long bytesIn, long bytesOut)
@@ -474,7 +584,7 @@ namespace MxbManager
         {
             lock (lines)
             {
-                foreach (var p in Online.Values) CloseSession(p, "Server stopped");
+                foreach (var p in Online.Values) { CloseSession(p, "Server stopped"); Moderation.OnLeave(p, "Server stopped"); }
                 Online.Clear();
                 ReportedClients = -1;
                 Session = "";
@@ -534,6 +644,7 @@ namespace MxbManager
                 r.LastLeaveReason = reason;
                 var s = r.Sessions.LastOrDefault(x => x.Leave == 0 && x.Name == p.Name);
                 if (s != null) { s.Leave = U.Now(); s.Reason = reason; }
+                shared.Remove(p.Guid);   // what they chose to share with other riders' menus ends with their visit
                 if (Punish.WasEnforced(p.Guid))
                 {
                     // removed by the manager because they're still banned - not a new kick
@@ -579,7 +690,9 @@ namespace MxbManager
             Log.Write("console", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + cat + "] " + text);
             Con.Write(cat == "join" ? ConsoleColor.Green : cat == "ban" || cat == "kick" || cat == "cheat" ? ConsoleColor.Red : cat == "chat" ? ConsoleColor.Cyan : ConsoleColor.White, DateTime.Now.ToString("HH:mm:ss.fff") + " GAME  [" + cat + "] " + text);
             if (Replaying) return;   // old lines re-read after the manager restarted: already handled last time
-            var lh = LineAdded; if (lh != null) try { lh(cat, text); } catch { }
+            bool relay = true;       // word filter / mutes: such lines don't go to the Discord chat relay
+            if (cat == "chat") { try { relay = Moderation.OnChat(ln); } catch (Exception e) { Log.Error("chat", "chat moderation: " + e.Message); } }
+            var lh = LineAdded; if (lh != null && relay) try { lh(cat, text, ln.Id); } catch { }
             if (cat == "ban" || cat == "kick" || cat == "cheat") Events.Add("warn", "game", text);
             foreach (var k in Program.Cfg.AlertKeywords)
                 if (!string.IsNullOrWhiteSpace(k) && text.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0) { Events.Add("alert", "keyword", "\"" + k + "\" seen: " + text); break; }
@@ -613,14 +726,14 @@ namespace MxbManager
             {
                 var p = new OnlinePlayer { Num = int.Parse(m.Groups[2].Value), Name = m.Groups[3].Value, Guid = m.Groups[4].Value, Addr = m.Groups[5].Value.Trim(), Joined = U.Now(), Spectator = m.Groups[1].Value.StartsWith("Spectator") };
                 Online[p.Num] = p;
-                if (!Replaying) Remember(p);
+                if (!Replaying) { Remember(p); Moderation.OnJoin(p); }
                 return;
             }
             if ((m = reSpec.Match(t)).Success)
             {
                 var p = new OnlinePlayer { Num = -1000 - Online.Count, Name = m.Groups[1].Value, Guid = m.Groups[2].Value, Addr = m.Groups[3].Value.Trim(), Joined = U.Now(), Spectator = true };
                 Online[p.Num] = p;
-                if (!Replaying) Remember(p);
+                if (!Replaying) { Remember(p); Moderation.OnJoin(p); }
                 return;
             }
             if ((m = reLeave.Match(t)).Success)
@@ -629,7 +742,7 @@ namespace MxbManager
                 int num;
                 if (m.Groups[2].Success && int.TryParse(m.Groups[2].Value, out num) && Online.ContainsKey(num)) found = Online[num];
                 if (found == null) found = Online.Values.FirstOrDefault(x => x.Name == m.Groups[3].Value);
-                if (found != null) { if (!Replaying) CloseSession(found, m.Groups[1].Value); Online.Remove(found.Num); }
+                if (found != null) { if (!Replaying) { CloseSession(found, m.Groups[1].Value); Moderation.OnLeave(found, m.Groups[1].Value); } Online.Remove(found.Num); }
                 return;
             }
             if ((m = reClients.Match(t)).Success) { ReportedClients = int.Parse(m.Groups[1].Value); return; }
@@ -649,7 +762,7 @@ namespace MxbManager
             nu.Last = U.Now(); nu.Count++;
             if (renamed) Events.Add("warn", "players", "Name change: GUID " + p.Guid + " joined as \"" + p.Name + "\" (previously " + string.Join(", ", r.Names.Where(n => n != p.Name)) + ")");
             r.LastSeen = U.Now(); r.Joins++; r.LastAddr = p.Addr;
-            r.Sessions.Add(new SessionRec { Join = U.Now(), Name = p.Name, Num = p.Num, Spectator = p.Spectator });
+            r.Sessions.Add(new SessionRec { Join = U.Now(), Name = p.Name, Num = p.Num, Spectator = p.Spectator, Track = CurrentTrack });
             if (r.Sessions.Count > 500) r.Sessions.RemoveAt(0);
             historyDirty = true;
             Log.Write("players", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " JOIN  #" + p.Num + " " + p.Name + " GUID " + p.Guid + (p.Spectator ? " (spectator)" : ""));
@@ -671,7 +784,30 @@ namespace MxbManager
                 return r;
             }
         }
-        public static List<OnlinePlayer> OnlineList() { lock (lines) return Online.Values.OrderBy(p => p.Num).ToList(); }
+        /// <summary>The last console lines of one category (e.g. "chat"), oldest first.</summary>
+        public static List<LogLine> Recent(string cat, int max)
+        {
+            var r = new List<LogLine>();
+            lock (lines) for (int i = lines.Count - 1; i >= 0 && r.Count < max; i--) if (lines[i].Cat == cat) r.Add(lines[i]);
+            r.Reverse();
+            return r;
+        }
+        public static List<OnlinePlayer> OnlineList()
+        {
+            List<OnlinePlayer> l; lock (lines) l = Online.Values.OrderBy(p => p.Num).ToList();
+            return l;
+        }
+        /// <summary>A console line by its id (null when it has scrolled out of memory).</summary>
+        public static LogLine ById(long id)
+        {
+            lock (lines)
+            {
+                int lo = 0, hi = lines.Count - 1;
+                while (lo <= hi) { int mid = (lo + hi) / 2; long v = lines[mid].Id; if (v == id) return lines[mid]; if (v < id) lo = mid + 1; else hi = mid - 1; }
+                return null;
+            }
+        }
+        public static bool IsHidden(long id) { var l = ById(id); return l != null && l.Hidden; }
         public static List<PlayerRecord> HistoryList() { lock (lines) return History.Values.OrderByDescending(p => p.LastSeen).ToList(); }
         public static void SetNote(string guid, string note)
         {
@@ -837,7 +973,11 @@ namespace MxbManager
             {
                 Thread.Sleep(500);
                 if (!still()) return;
-                if (next > 0 && U.Now() >= next) { Say(msg, "ban"); next = every > 0 ? U.Now() + Math.Max(3, every) * 1000L : 0; }
+                if (next > 0 && U.Now() >= next)
+                {
+                    if (next == start + wait * 1000L)
+                        PluginTalk.NoticeFor(p.Guid, "banned", r.BanBy, r.BanReason, ExpiresText(r.BanType, r.BanUntil), (int)Math.Max(1, (end - U.Now()) / 1000));
+                    Say(msg, "ban"); next = every > 0 ? U.Now() + Math.Max(3, every) * 1000L : 0; }
             }
             var on = ServerLog.OnlineList().FirstOrDefault(x => x.Guid == p.Guid);
             if (on == null) return;
@@ -924,7 +1064,7 @@ namespace MxbManager
             foreach (var r in ServerLog.BannedPlayers().Where(x => x.BanType == "temp" || x.BanType == "perm"))
             {
                 bool has = current.Contains(r.Guid);
-                bool inc = include || DiscordBot.LinkedBanApplies(r.Guid);   // linked players are refused at the door and told on Discord
+                bool inc = include;   // notice mode: everyone banned may join, sees why, then is removed (linked players are also told on Discord)
                 if (inc) any = true;
                 if (inc && !has) { if (Api.AddToList(c.BlacklistFile, r.Guid, r.Names.LastOrDefault()) == "ok") changed = true; }
                 if (!inc && has) { if (Api.RemoveFromList(c.BlacklistFile, r.Guid) == "ok") changed = true; }
@@ -981,6 +1121,7 @@ namespace MxbManager
             var rec = ServerLog.GetRecord(guid);
             int count = ActiveWarnings(rec);
             bool online = ServerLog.OnlineList().Any(p => p.Guid == guid);
+            if (online) PluginTalk.NoticeFor(guid, "warn", by, reason, c.WarnLimit > 0 ? "Warning " + count + " of " + c.WarnLimit : "", 0);
             if (c.WarnAnnounce && online) Say(Fill(c.WarnMessage, name, reason, count, by), "warn");
             if (c.WarnLimit > 0 && count >= c.WarnLimit)
             {
@@ -1009,11 +1150,14 @@ namespace MxbManager
         }
 
         // Gives the player time to read the chat notice before they're removed.
-        static void NoticeDelay()
+        // With the in-game plugin the player also gets a full-screen notice: wait for whichever is longer.
+        static void NoticeDelay(bool chat = true, int pluginSecs = 0)
         {
-            int s = Program.Cfg.PunishDelaySec;
-            if (s > 0) Thread.Sleep(Math.Min(s, 30) * 1000);
+            int s = chat ? Math.Min(Program.Cfg.PunishDelaySec, 30) : 0;
+            s = Math.Max(s, Math.Min(pluginSecs, 60));
+            if (s > 0) Thread.Sleep(s * 1000);
         }
+        static PluginConfig PC { get { return Program.Cfg.Plugin ?? new PluginConfig(); } }
 
         public static string Kick(string guid, string name, string reason, bool announce, string source, string by)
         {
@@ -1021,11 +1165,9 @@ namespace MxbManager
             var p = ServerLog.OnlineList().FirstOrDefault(x => x.Guid == guid || (guid == null && x.Name == name));
             if (p == null) return "That player isn't online.";
             ServerLog.RecordSanction(p.Guid, p.Name, "kick", reason, source, 0, by);
-            if (announce)
-            {
-                Say(Chat(c.KickAnnounce, p.Name, by, reason, null, 0, 0), "kick");
-                NoticeDelay();
-            }
+            int shown = PluginTalk.NoticeFor(p.Guid, "kick", by, reason, "", PC.KickNoticeSeconds);
+            if (announce) Say(Chat(c.KickAnnounce, p.Name, by, reason, null, 0, 0), "kick");
+            if (announce || shown > 0) NoticeDelay(announce, shown);
             return Server.SendCommand(c.KickCmd.Replace("{name}", p.Name).Replace("{num}", p.Num.ToString()).Replace("{guid}", p.Guid ?? ""), source);
         }
 
@@ -1041,14 +1183,17 @@ namespace MxbManager
             string banType = kind.Substring(4);
             // 1) tell them in chat (type, admin, reason, expiry) and give them a few seconds to read it -
             //    the game's own disconnect screen only ever says "Banned / By admin"
-            if (p != null && (announce || c.AlwaysAnnounceBans))
+            if (p != null)
             {
-                Say(Chat(c.BanAnnounce, p.Name, by, reason, banType, seconds, sanc != null ? sanc.Until : 0), "ban");
-                NoticeDelay();
+                bool say = announce || c.AlwaysAnnounceBans;
+                int shown = PluginTalk.NoticeFor(p.Guid, "ban", by, (banType == "temp" ? "Banned for " + FormatSeconds(seconds) : banType == "perm" ? "Banned permanently" : "Banned until the server restarts") + " - " + (string.IsNullOrEmpty(reason) ? "no reason given" : reason),
+                    ExpiresText(banType, sanc != null ? sanc.Until : 0), PC.BanNoticeSeconds);
+                if (say) Say(Chat(c.BanAnnounce, p.Name, by, reason, banType, seconds, sanc != null ? sanc.Until : 0), "ban");
+                if (say || shown > 0) NoticeDelay(say, shown);
             }
             // 2) blacklist (so it survives restarts) - unless the manager shows banned players why when they rejoin.
             //    Players with a linked Discord account are always refused at the door: they are told on Discord instead.
-            bool viaDiscord = DiscordBot.LinkedBanApplies(guid);
+            bool viaDiscord = false;   // linked players get the in-game notice too (and a Discord DM)
             if (kind != "ban-session" && (!c.BanNoticeOnJoin || viaDiscord))
             {
                 if (GameFiles.EnsureIniKey("connection", "blacklist", c.BlacklistFile))
@@ -1589,6 +1734,11 @@ namespace MxbManager
                 var iep = (IPEndPoint)ep;
                 var ip = U.Norm(iep.Address);
                 string key = ip + ":" + iep.Port;
+                if (PluginTalk.IsQuery(buf, n))
+                {   // the MXB In-game Plugin asking for this server's rules: answered here, never passed to the game
+                    if (!Program.Cfg.RelayBlocked.Any(r => U.IpMatch(ip, r))) { try { PluginTalk.Handle(s, buf, n, ep, key); } catch (Exception e) { Log.Debug("plugin", e.Message); } }
+                    continue;
+                }
                 Flow f;
                 lock (flows)
                 {
@@ -1990,6 +2140,7 @@ namespace MxbManager
                 if (setTo != null)
                 {
                     st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { setTo });
+                    st.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { setTo + ",0" });   // the old launcher's icon path is gone too
                     st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
                 }
                 return cur;
@@ -2044,6 +2195,7 @@ namespace MxbManager
             foreach (var lnk in new[] { Desktop }) try { if (File.Exists(lnk)) { File.Delete(lnk); done.Add("Removed the desktop shortcut"); } } catch { }
             try { if (Directory.Exists(MenuDir)) { Directory.Delete(MenuDir, true); done.Add("Removed the Start menu shortcuts"); } } catch { }
             done.Add("Router port openings (UPnP) are removed and bans written back to the game's blacklist as the manager closes");
+            if (Plugin.Installed()) done.Add("The MXB In-game Plugin is still installed in MX Bikes (it's for playing too). To remove it: Settings → In-game Plugin → Remove plugin before uninstalling, or delete mxbmanager.dlo and mxbmanager_data from MX Bikes' plugins folder");
             Events.Add("warn", "manager", "Uninstalling: " + string.Join("; ", done));
             string dir = Program.ManagerDir;
             ThreadPool.QueueUserWorkItem(delegate
@@ -2493,6 +2645,18 @@ namespace MxbManager
                 case "/api/update/check": return Updates.Check(method == "POST");
                 case "/api/update/install": if (method != "POST") return new { ok = false, error = "Use POST" }; return Updates.Install();
                 case "/api/update/status": return Updates.Status();
+                case "/api/chat/sendnow": { if (method != "POST") return new { ok = false, error = "Use POST" }; string r = ChatMessages.SendNow(); return r == "ok" ? (object)new { ok = true } : new { ok = false, error = r }; }
+                case "/api/plugin/status": return Plugin.Status();
+                case "/api/plugin/discordroles":
+                    {
+                        List<object> roles = null;
+                        try { roles = DiscordBot.GuildRoleList(); } catch (Exception e) { Log.Debug("discord", "role list: " + e.Message); }
+                        return new { ok = roles != null, connected = DiscordBot.Connected, roles = roles ?? new List<object>(), perms = Staff.PermList.Select(x => new { key = x[0], label = x[1] }).ToList() };
+                    }
+                case "/api/console/hidden": return Moderation.HiddenIds();
+                case "/api/plugin/check": return Plugin.CheckRelease(true);
+                case "/api/plugin/install": if (method != "POST") return new { ok = false, error = "Use POST" }; return Plugin.Install();
+                case "/api/plugin/remove": if (method != "POST") return new { ok = false, error = "Use POST" }; return Plugin.Remove();
                 case "/api/manager/uninstall":
                     if (method != "POST") return new { ok = false, error = "Use POST" };
                     return Uninstall.Run();
@@ -2506,6 +2670,11 @@ namespace MxbManager
                         var copy = U.Json().Deserialize<Config>(U.ToJson(c));
                         if (copy.Discord == null) copy.Discord = new DiscordConfig();
                         copy.Discord.BotToken = string.IsNullOrEmpty(c.Discord != null ? c.Discord.BotToken : null) ? "" : "•••• saved ••••";
+                        // nor the in-game admin / moderator password hashes
+                        if (copy.Plugin == null) copy.Plugin = new PluginConfig();
+                        copy.Plugin.AdminPasswordHash = ""; copy.Plugin.AdminPasswordSalt = ""; copy.Plugin.AdminPasswordNew = "";
+                        copy.Plugin.ModPasswordHash = ""; copy.Plugin.ModPasswordSalt = ""; copy.Plugin.ModPasswordNew = "";
+                        Staff.Scrub(copy.Plugin);   // staff role password hashes and salts
                         return copy;
                     }
                 case "/api/manager/elevate":
@@ -2524,7 +2693,7 @@ namespace MxbManager
             return new { ok = false, error = "Unknown endpoint " + path };
         }
 
-        static object SaveConfig(string body)
+        public static object SaveConfig(string body)
         {
             var n = U.Json().Deserialize<Config>(body);
             var c = Program.Cfg;
@@ -2539,6 +2708,26 @@ namespace MxbManager
             if (n.AlertKeywords == null) n.AlertKeywords = new List<string>();
             if (n.LogDisabled == null) n.LogDisabled = new List<string>();
             if (n.Discord == null) n.Discord = new DiscordConfig();
+            if (n.Plugin == null) n.Plugin = new PluginConfig();
+            {
+                var pg = n.Plugin;
+                pg.MenuKey = (pg.MenuKey ?? "").Trim().ToUpper();
+                if (!Regex.IsMatch(pg.MenuKey, @"^F([1-9]|1[0-2])$")) return new { ok = false, error = "In-game menu key: pick F1 to F12." };
+                if (pg.KickNoticeSeconds < 0 || pg.KickNoticeSeconds > 60 || pg.BanNoticeSeconds < 0 || pg.BanNoticeSeconds > 60) return new { ok = false, error = "Notice times must be 0 to 60 seconds." };
+                pg.ListAddress = (pg.ListAddress ?? "").Trim();
+                if (pg.ListAddress.Length > 0 && !Regex.IsMatch(pg.ListAddress, @"^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$")) return new { ok = false, error = "Server-list address should look like 203.0.113.5:54212 (your internet address and game port)." };
+                pg.GameDir = (pg.GameDir ?? "").Trim();
+                if (pg.GameDir.Length > 0 && !File.Exists(Path.Combine(pg.GameDir, "mxbikes.exe"))) return new { ok = false, error = "MX Bikes folder: mxbikes.exe isn't in " + pg.GameDir };
+                pg.AdminReasons = (pg.AdminReasons ?? new List<string>()).Select(x => (x ?? "").Trim()).Where(x => x.Length > 0).Take(12).ToList();
+                if (pg.AdminReasons.Any(x => x.Length > 60)) return new { ok = false, error = "Quick reasons for in-game admin actions: keep each one under 60 characters." };
+                pg.ReportChannelId = (pg.ReportChannelId ?? "").Trim(); pg.ReportPingRoleId = (pg.ReportPingRoleId ?? "").Trim();
+                if (pg.ReportChannelId.Length > 0 && !Regex.IsMatch(pg.ReportChannelId, @"^\d{15,22}$")) return new { ok = false, error = "In-game report channel: \"" + pg.ReportChannelId + "\" isn't a Discord channel ID (right-click → Copy ID with Developer Mode on)." };
+                if (pg.ReportPingRoleId.Length > 0 && !Regex.IsMatch(pg.ReportPingRoleId, @"^\d{15,22}$")) return new { ok = false, error = "In-game report ping role: \"" + pg.ReportPingRoleId + "\" isn't a Discord role ID." };
+                // staff roles: keeps the stored password hashes, sets / clears passwords, makes sure the owner role exists
+                string roleErr = Staff.Apply(pg, c.Plugin);
+                if (roleErr != null) return new { ok = false, error = roleErr };
+            }
+            bool pluginToggled = c.Plugin == null || n.Plugin.Enabled != c.Plugin.Enabled || n.Plugin.GameDir != c.Plugin.GameDir;
             // the UI only ever sees a masked token; keep the stored one unless a new one was typed
             string oldToken = c.Discord != null ? (c.Discord.BotToken ?? "") : "";
             if (n.Discord.BotToken == null || n.Discord.BotToken.StartsWith("••••")) n.Discord.BotToken = oldToken;
@@ -2587,6 +2776,8 @@ foreach (var kv in new[] { new[] { "Ticket category", d.TicketCategoryId }, new[
             Program.Cfg = n;
             Program.SaveConfig();
             Events.Add("info", "config", "Manager settings saved");
+            string pluginWarn = pluginToggled ? Plugin.ApplyEnabled() : null;
+            Plugin.WriteSettings(true);
             if (n.HideManagerConsole != c.HideManagerConsole) AppWindow.ApplyConsole();   // shows or removes the console window
             if (relayChanged || n.AutoPortMap != c.AutoPortMap) PortMap.Retry();
             try { DiscordBot.OnConfigSaved(discordBefore); } catch (Exception e) { Events.Add("error", "discord", "Discord restart failed: " + e.Message); }
@@ -2608,7 +2799,7 @@ foreach (var kv in new[] { new[] { "Ticket category", d.TicketCategoryId }, new[
                 Relay.Start();
                 if (Server.Running) Events.Add("warn", "config", "Relay/port settings changed - restart the server so it uses the new game port.");
             }
-            return new { ok = true, restartServer = relayChanged && Server.Running };
+            return new { ok = true, restartServer = relayChanged && Server.Running, warning = pluginWarn };
         }
 
         static object PlayerAction(Dictionary<string, object> b)
@@ -2750,7 +2941,7 @@ foreach (var kv in new[] { new[] { "Ticket category", d.TicketCategoryId }, new[
     // ------------------------------------------------------------------ main
     public static class Program
     {
-        public const string Version = "1.2.8";
+        public const string Version = "1.4.0";
         public static Config Cfg;
         public static string ManagerDir;
         static string cfgPath;
@@ -2827,6 +3018,9 @@ foreach (var kv in new[] { new[] { "Ticket category", d.TicketCategoryId }, new[
             }
             if (Cfg.BanNoticeDelaySec == 20 && Cfg.BanNoticeSeconds == 15) { Cfg.BanNoticeDelaySec = 25; Cfg.BanNoticeSeconds = 5; }
             if (Cfg.WarnLimitMessage == "{name} reached {limit} warnings - {action}") Cfg.WarnLimitMessage = "{name} reached {limit} warnings";
+            // 1.4.0: staff roles (the 1.3.0 admin and moderator passwords become the "admin" and "mod" roles once)
+            if (Cfg.Plugin == null) Cfg.Plugin = new PluginConfig();
+            Staff.Ensure(Cfg.Plugin);
             SaveConfig();
 
             Log.Init(ManagerDir);
@@ -2864,6 +3058,11 @@ foreach (var kv in new[] { new[] { "Ticket category", d.TicketCategoryId }, new[
             ThreadPool.RegisterWaitForSingleObject(quitSignal, (s, t) => { Events.Add("info", "manager", "Closing for an update"); CleanupOnExit(); Shutdown(); }, null, -1, true);
             Relay.Start();
             PortMap.Start();
+            new Thread(() =>
+            {
+                Thread.Sleep(20000);
+                while (!quit) { Plugin.WriteSettings(); Plugin.AutoUpdateTick(); for (int i = 0; i < 6 * 60 && !quit; i++) Thread.Sleep(60000); }
+            }) { IsBackground = true, Name = "plugin" }.Start();
             ThreadPool.QueueUserWorkItem(delegate { try { GameFiles.Tracks(true); } catch { } });
             if (Cfg.AutoStartServer && !Server.Running) Server.Start();
 
@@ -2882,6 +3081,7 @@ foreach (var kv in new[] { new[] { "Ticket category", d.TicketCategoryId }, new[
                     try { NetMon.SampleAdapters(); Relay.Sample(NetMon.Rx, NetMon.Tx); ServerLog.SaveHistoryIfDirty(); } catch (Exception e) { LoopError("sampler", e); }
                     if (U.Now() - lastCleanup > 3600000) { lastCleanup = U.Now(); Log.Cleanup(Cfg.LogRetentionDays); }
                     if (U.Now() - lastPunishTick > 5000) { lastPunishTick = U.Now(); try { Punish.Tick(); } catch (Exception e) { LoopError("punishments", e); } }
+                    try { ChatMessages.Tick(); } catch (Exception e) { LoopError("chat-messages", e); }
                     Thread.Sleep(1000);
                 }
             });

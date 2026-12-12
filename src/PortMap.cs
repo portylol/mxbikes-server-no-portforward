@@ -70,6 +70,83 @@ namespace MxbManager
             }
         }
 
+        // ---------- your public address when the router won't tell (UPnP off), for the server-list address the plugin uses:
+        // one STUN request (the standard way games and voice chat learn their own internet address). It carries no data
+        // about you; switch: Settings → In-game Plugin → "Find my internet address".
+        public static string WebIp;
+        static long webIpAt; static int webIpBusy;
+        static readonly string[][] StunServers = { new[] { "stun.l.google.com", "19302" }, new[] { "stun.cloudflare.com", "3478" } };
+        /// <summary>The public IPv4 address for the server list: the router's answer, else STUN's (refreshed every 30 minutes in the background).</summary>
+        public static string PublicIp()
+        {
+            if (!string.IsNullOrEmpty(ExternalIp) && !IsPrivateV4(ExternalIp)) return ExternalIp;
+            if (Program.Cfg.Plugin != null && !Program.Cfg.Plugin.FindPublicIp) return null;
+            if (U.Now() - webIpAt > 30 * 60 * 1000 && Interlocked.Exchange(ref webIpBusy, 1) == 0)
+            {
+                webIpAt = U.Now();
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        foreach (var s in StunServers)
+                        {
+                            string ip = null;
+                            try { ip = Stun(s[0], int.Parse(s[1])); } catch (Exception e) { Log.Debug("network", "public address from " + s[0] + ": " + e.Message); }
+                            if (ip != null && !IsPrivateV4(ip))
+                            {
+                                if (WebIp != ip) Events.Add("info", "network", "Your internet address is " + ip + " (from a STUN request to " + s[0] + ", because your router didn't say).");
+                                WebIp = ip; break;
+                            }
+                        }
+                    }
+                    finally { Interlocked.Exchange(ref webIpBusy, 0); }
+                });
+            }
+            return WebIp;
+        }
+
+        /// <summary>STUN binding request (RFC 5389): the server answers with the address it saw us come from.</summary>
+        static string Stun(string host, int port)
+        {
+            var addr = Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+            if (addr == null) return null;
+            using (var u = new UdpClient(AddressFamily.InterNetwork))
+            {
+                u.Client.ReceiveTimeout = 3000;
+                var req = new byte[20]; req[1] = 0x01;                                // binding request, no attributes
+                req[4] = 0x21; req[5] = 0x12; req[6] = 0xA4; req[7] = 0x42;           // magic cookie
+                var tid = new byte[12]; new Random().NextBytes(tid); Buffer.BlockCopy(tid, 0, req, 8, 12);
+                var ep = new IPEndPoint(addr, port);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    u.Send(req, req.Length, ep);
+                    byte[] r;
+                    try { var from = new IPEndPoint(IPAddress.Any, 0); r = u.Receive(ref from); } catch (SocketException) { continue; }
+                    if (r.Length < 20 || r[0] != 0x01 || r[1] != 0x01) continue;           // binding success response
+                    for (int i = 0; i < 12; i++) if (r[8 + i] != tid[i]) return null;
+                    int len = (r[2] << 8) | r[3], at = 20;
+                    while (at + 4 <= 20 + len && at + 4 <= r.Length)
+                    {
+                        int type = (r[at] << 8) | r[at + 1], alen = (r[at + 2] << 8) | r[at + 3];
+                        if ((type == 0x0020 || type == 0x0001) && alen >= 8 && r[at + 5] == 0x01 && at + 12 <= r.Length)
+                        {
+                            var b = new byte[4]; Buffer.BlockCopy(r, at + 8, b, 0, 4);
+                            if (type == 0x0020) { b[0] ^= 0x21; b[1] ^= 0x12; b[2] ^= 0xA4; b[3] ^= 0x42; }   // XOR-MAPPED-ADDRESS
+                            return new IPAddress(b).ToString();
+                        }
+                        at += 4 + ((alen + 3) & ~3);
+                    }
+                }
+            }
+            return null;
+        }
+        static bool IsPrivateV4(string ip)
+        {
+            IPAddress a; if (!IPAddress.TryParse(ip, out a) || a.AddressFamily != AddressFamily.InterNetwork) return true;
+            var b = a.GetAddressBytes();
+            return b[0] == 10 || b[0] == 127 || (b[0] == 172 && b[1] >= 16 && b[1] < 32) || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] < 128) || (b[0] == 169 && b[1] == 254) || b[0] == 0;
+        }
+
         static void Run()
         {
             if (!Program.Cfg.AutoPortMap) { RemoveInner(); State = "off"; Method = null; Message = "Automatic port opening is turned off in Settings."; return; }
@@ -83,9 +160,11 @@ namespace MxbManager
             {
                 Method = null; mapped.Clear();
                 State = "failed";
+                PublicIp();
                 Message = "Your router didn't allow automatic port opening (" + (upErr ?? "UPnP is off or not supported") + "). " +
                           "Players can still join with your playit address. To also be joinable from the in-game server list, turn on UPnP in your router's settings and click Try again, " +
-                          "or forward UDP " + string.Join(" and ", want) + " to this PC (" + LanIp + ").";
+                          "or forward UDP " + string.Join(" and ", want) + " to this PC (" + LanIp + "). " +
+                          "Forward both: with only the game port open, players who join from the server list get in, but their MXB In-game Plugin can't reach the manager (no admin tools, reports or messages).";
                 return;
             }
             Cgnat = IsCgnat(ExternalIp);

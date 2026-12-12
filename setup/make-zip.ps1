@@ -1,5 +1,6 @@
 # Zips a folder with forward-slash entry names (PowerShell 5's Compress-Archive writes backslashes, which some unzip tools mishandle).
 param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Zip)
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $Source = (Resolve-Path $Source).Path.TrimEnd('\')
 if (Test-Path $Zip) { Remove-Item $Zip -Force }

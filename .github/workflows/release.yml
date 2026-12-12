@@ -1,10 +1,11 @@
 # Builds a release from a version tag (git tag v1.2.8 && git push origin v1.2.8):
-#   1. builds MxbManager.exe and Setup.exe from this commit with the C# compiler that comes with Windows
+#   1. builds MxbManager.exe and Setup.exe from this commit with the C# compiler that comes with Windows, and the
+#      in-game plugin (ingame-plugin\) with Visual Studio's C++ compiler on the runner
 #   2. code-signs them through SignPath, once SignPath is set up (repository variables SIGNPATH_ORGANIZATION_ID,
 #      SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG and the secret SIGNPATH_API_TOKEN); until then this step is skipped
-#   3. packages MXB-Server-Manager-<version>.zip and SHA256SUMS.txt
+#   3. packages MXB-Server-Manager-<version>.zip, MXB-Ingame-Plugin-<plugin version>.zip and SHA256SUMS.txt
 #   4. records GitHub's build provenance (attestation) for them: gh attestation verify <file> --repo <this repo>
-#   5. creates the GitHub release with both files. It refuses to overwrite a release that already exists.
+#   5. creates the GitHub release with these files. It refuses to overwrite a release that already exists.
 name: Release
 
 on:
@@ -48,6 +49,7 @@ jobs:
           path: |
             MxbManager.exe
             setup/Setup.exe
+            ingame-plugin/build/mxbmanager.dlo
 
       - name: Code-sign with SignPath
         if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
@@ -67,7 +69,8 @@ jobs:
         run: |
           Copy-Item signed\MxbManager.exe MxbManager.exe -Force
           Copy-Item signed\setup\Setup.exe setup\Setup.exe -Force
-          foreach ($f in 'MxbManager.exe', 'setup\Setup.exe') {
+          Copy-Item signed\ingame-plugin\build\mxbmanager.dlo ingame-plugin\build\mxbmanager.dlo -Force
+          foreach ($f in 'MxbManager.exe', 'setup\Setup.exe', 'ingame-plugin\build\mxbmanager.dlo') {
             $s = Get-AuthenticodeSignature $f
             if ($s.Status -ne 'Valid') { throw "$f isn't validly signed: $($s.Status)" }
             "$f signed by $($s.SignerCertificate.Subject)"
@@ -82,8 +85,10 @@ jobs:
         with:
           subject-path: |
             dist/MXB-Server-Manager-*.zip
+            dist/MXB-Ingame-Plugin-*.zip
             MxbManager.exe
             setup/Setup.exe
+            ingame-plugin/build/mxbmanager.dlo
 
       - name: Create the release
         shell: pwsh
@@ -92,6 +97,7 @@ jobs:
         run: |
           $v = '${{ github.ref_name }}'.TrimStart('v')
           $notes = if (Test-Path RELEASE_NOTES.md) { 'RELEASE_NOTES.md' } else { $null }
-          $ghArgs = @('${{ github.ref_name }}', "dist\MXB-Server-Manager-$v.zip", 'dist\SHA256SUMS.txt', '--title', "MXB Server Manager $v", '--repo', '${{ github.repository }}')
+          $plugin = (Get-ChildItem dist\MXB-Ingame-Plugin-*.zip).FullName
+          $ghArgs = @('${{ github.ref_name }}', "dist\MXB-Server-Manager-$v.zip", $plugin, 'dist\SHA256SUMS.txt', '--title', "MXB Server Manager $v", '--repo', '${{ github.repository }}')
           if ($notes) { $ghArgs += @('--notes-file', $notes) } else { $ghArgs += '--generate-notes' }
           gh release create @ghArgs

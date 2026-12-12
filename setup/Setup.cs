@@ -23,7 +23,7 @@ namespace MxbSetup
 {
     static class Program
     {
-        public const string Version = "1.2.8";
+        public const string Version = "1.4.0";
         public const string DiscordUrl = "https://discord.gg/vu7sV8kNUc";
         public const string GitHubUrl = "https://github.com/portylol/mxbikes-server-no-portforward";
         public const string Email = "hvhh121411@gmail.com";
@@ -51,6 +51,7 @@ namespace MxbSetup
         public Func<bool> CanLeave;
         public Action OnShow;
         public string NextText;
+        public Func<bool> When;      // null = always shown; false = skipped for the chosen install
     }
 
     class Wizard : Form
@@ -80,6 +81,13 @@ namespace MxbSetup
         // inputs
         TextBox tServer, tManager, tAdmin, tPublic, tGame, tWeb;
         CheckBox cDesktop, cStartMenu, cFirewall, cDeleteDl, cRunNow;
+        RadioButton rBoth, rManager, rPluginOnly;
+        Label lPlugin, lDoneTitle;
+        Control doneServer, donePlugin;
+        bool pluginInstalled;
+        bool ManagerMode { get { return rPluginOnly == null || !rPluginOnly.Checked; } }
+        bool WithPlugin { get { return rManager == null || !rManager.Checked; } }
+        const string PluginFile = "mxbmanager.dlo";
         bool managerEdited;
         Label lSteam, lFolderInfo, lGame, lGameProgress, lPlayit, lLan, lSummary;
         ProgressBar pGame;
@@ -101,12 +109,10 @@ namespace MxbSetup
 
             BuildChrome();
             pages.Add(WelcomePage());
+            pages.Add(ChoosePage());
             pages.Add(SteamPage());
-            pages.Add(FoldersPage());
-            pages.Add(GamePage());
-            pages.Add(SettingsPage());
-            pages.Add(PlayitPage());
-            pages.Add(InstallPage());
+            foreach (var mp in new[] { FoldersPage(), GamePage(), SettingsPage(), PlayitPage(), InstallPage() }) { mp.When = () => ManagerMode; pages.Add(mp); }
+            var pp = PluginPage(); pp.When = () => !ManagerMode; pages.Add(pp);
             pages.Add(DonePage());
             for (int i = 0; i < pages.Count; i++)
             {
@@ -173,7 +179,7 @@ namespace MxbSetup
             bNext.FlatAppearance.BorderSize = 0;
             bBack = new Button { Text = "‹  Back", Width = 96, Height = 34, Top = 12, Left = bNext.Left - 104 };
             bottom.Controls.AddRange(new Control[] { bBack, bNext, bCancel });
-            bBack.Click += delegate { if (!busy && cur > 0) Go(cur - 1); };
+            bBack.Click += delegate { if (!busy && cur > 0) { int b = cur - 1; while (b > 0 && !Showing(b)) b--; Go(b); } };
             bNext.Click += delegate { NextClicked(); };
             bCancel.Click += delegate { Close(); };
 
@@ -197,8 +203,11 @@ namespace MxbSetup
             p.Body.Dock = DockStyle.Top;
             content.Controls.Add(p.Body);
             content.ResumeLayout();
+            int row = 0;
             for (int n = 0; n < navLabels.Count; n++)
             {
+                navLabels[n].Visible = Showing(n);
+                if (navLabels[n].Visible) navLabels[n].Top = 92 + (row++) * 34;
                 navLabels[n].ForeColor = n == i ? Color.White : n < i ? Color.FromArgb(140, 200, 150) : Color.FromArgb(150, 156, 168);
                 navLabels[n].Font = new Font("Segoe UI", 10f, n == i ? FontStyle.Bold : FontStyle.Regular);
                 navLabels[n].Text = (n < i ? "✓  " : n == i ? "›  " : "    ") + pages[n].Nav;
@@ -215,8 +224,11 @@ namespace MxbSetup
             var p = pages[cur];
             if (p.CanLeave != null && !p.CanLeave()) return;
             if (cur == pages.Count - 1) { Finish(); return; }
-            if (cur + 1 < pages.Count) Go(cur + 1);
+            int n = cur + 1; while (n < pages.Count - 1 && !Showing(n)) n++;
+            if (n < pages.Count) Go(n);
         }
+
+        bool Showing(int i) { return pages[i].When == null || pages[i].When(); }
 
         void SetBusy(bool b) { busy = b; bNext.Enabled = !b; bBack.Enabled = !b && cur > 0 && !installed; }
         void UI(Action a) { if (IsDisposed || !IsHandleCreated) return; try { BeginInvoke(a); } catch { } }
@@ -280,12 +292,121 @@ namespace MxbSetup
             f.Controls.Add(H("What happens next"));
             f.Controls.Add(P("1.  Check that you have MX Bikes on Steam (that's what you play with).\n2.  Pick where to put the server.\n3.  Download and install the MX Bikes beta used to run the server (from the official mx-bikes.com website).\n4.  Choose a few simple settings.\n5.  Set up playit.gg so other players can join you.\n6.  Install the manager and make a desktop shortcut."));
             f.Controls.Add(H("Before you start"));
-            f.Controls.Add(P("•  You need about 7 GB of free disk space and an internet connection.\n•  The download is about 2.2 GB, so it can take a while on slow internet.\n•  Nothing here changes your Steam game."));
+            f.Controls.Add(P("•  You need about 7 GB of free disk space and an internet connection.\n•  The download is about 2.2 GB, so it can take a while on slow internet.\n•  Nothing here changes your Steam game, except adding the in-game plugin to its plugins folder if you choose it."));
             f.Controls.Add(H("Help and updates"));
             f.Controls.Add(P("MXB Server Manager is made by Aidyn. Questions, bugs or ideas? Join the Discord server, or email " + Program.Email + ".", 9.75f));
             f.Controls.Add(Row(Btn("Join the Discord", delegate { Open(Program.DiscordUrl); }), Btn("GitHub", delegate { Open(Program.GitHubUrl); })));
             f.Controls.Add(P("Click Next to begin. You can go Back at any time.", 10f, FontStyle.Italic, Muted));
             return new Page { Nav = "Welcome", Title = "Welcome", Sub = "Set up an MX Bikes server in a few easy steps", Body = f, NextText = "Let's go  ›" };
+        }
+
+        Page ChoosePage()
+        {
+            var f = Flow();
+            f.Controls.Add(P("What do you want to set up on this PC?", 10.5f));
+            Func<string, string, bool, RadioButton> opt = (title, sub, on) =>
+            {
+                var r = new RadioButton { Text = title, Checked = on, AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Margin = new Padding(0, 10, 0, 0) };
+                f.Controls.Add(r);
+                var d = P(sub, 9.5f, FontStyle.Regular, Muted, 2); d.Margin = new Padding(20, 0, 0, 2); f.Controls.Add(d);
+                return r;
+            };
+            rBoth = opt("Server manager and in-game plugin (recommended)", "Host your server with the manager, and get the in-game menu, kick and ban notices, and joining through playit from the server list in your own game. The manager controls the plugin's settings.", true);
+            rManager = opt("Server manager only", "Host a server. You can add the plugin later from the manager: Settings → In-game Plugin.", false);
+            rPluginOnly = opt("In-game plugin only (for players)", "You don't host: you just play on servers that use the manager. Adds the plugin to your Steam MX Bikes.", false);
+            f.Controls.Add(Box(P("The in-game plugin goes in your Steam MX Bikes plugins folder. MX Bikes loads it when the game starts. You can turn it off or remove it any time.", 9.5f, FontStyle.Regular, Muted, 4), Color.FromArgb(246, 247, 249)));
+            return new Page { Nav = "What to install", Title = "What to install", Sub = "The server manager, the in-game plugin, or both", Body = f };
+        }
+
+        Page PluginPage()
+        {
+            var f = Flow();
+            f.Controls.Add(P("The plugin comes with this setup. It goes in your Steam MX Bikes plugins folder.", 10.5f));
+            lPlugin = P("Checking…", 10.5f, FontStyle.Bold);
+            f.Controls.Add(Box(lPlugin, Color.FromArgb(246, 247, 249)));
+            f.Controls.Add(P("Close MX Bikes before you install: the game keeps the plugin file in use while it runs.", 9.5f, FontStyle.Regular, Muted));
+            return new Page
+            {
+                Nav = "Install plugin", Title = "Install the in-game plugin", Sub = "For playing on servers that use the manager", Body = f, NextText = "Install",
+                OnShow = () => { if (pluginInstalled) { Go(pages.Count - 1); return; } string g = SteamGameOrNull(); lPlugin.Text = g == null ? "MX Bikes from Steam wasn't found on this PC. Install it first." : "Will install into:\n" + Path.Combine(g, "plugins"); lPlugin.ForeColor = g == null ? Bad : Color.FromArgb(40, 44, 52); },
+                CanLeave = () =>
+                {
+                    if (pluginInstalled) return true;
+                    if (SteamGameOrNull() == null) { Warn("MX Bikes from Steam wasn't found on this PC. Install it from Steam, then try again."); return false; }
+                    SetBusy(true); bNext.Text = "Installing…"; lPlugin.Text = "Installing the plugin …"; lPlugin.ForeColor = Color.FromArgb(40, 44, 52);
+                    new Thread(() =>
+                    {
+                        string msg; bool ok = InstallPlugin(out msg);
+                        UI(() =>
+                        {
+                            SetBusy(false); bNext.Text = "Install";
+                            lPlugin.Text = msg; lPlugin.ForeColor = ok ? Good : Bad;
+                            if (ok) { pluginInstalled = true; installed = true; Go(pages.Count - 1); }
+                        });
+                    }) { IsBackground = true }.Start();
+                    return false;
+                }
+            };
+        }
+
+        static string SteamGameOrNull() { string s; string g = FindSteamGame(out s); return g != null && Directory.Exists(g) ? g : null; }
+
+        static bool GameRunning(string game)
+        {
+            foreach (var p in Process.GetProcessesByName("mxbikes"))
+                try { if (p.MainModule.FileName.StartsWith(game.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return true; } catch { }
+            return false;
+        }
+
+        /// <summary>Installs the plugin that comes with this setup (manager\plugin) into Steam MX Bikes\plugins;
+        /// without one, downloads the latest plugin release from GitHub.</summary>
+        static bool InstallPlugin(out string message)
+        {
+            string game = SteamGameOrNull();
+            if (game == null) { message = "MX Bikes from Steam wasn't found, so the plugin wasn't installed."; return false; }
+            if (GameRunning(game)) { message = "MX Bikes is running. Close it, then click Install again."; return false; }
+            string url = null, ver = null;
+            // the plugin comes inside this download (no separate, unchecked download from the internet)
+            string bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Setup files", "manager", "plugin", "MXB-Ingame-Plugin.zip");
+            if (!File.Exists(bundled)) bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "manager", "plugin", "MXB-Ingame-Plugin.zip");
+            if (File.Exists(bundled))
+            {
+                url = bundled;
+                try { ver = File.ReadAllText(Path.Combine(Path.GetDirectoryName(bundled), "version.txt")).Trim(); } catch { ver = ""; }
+            }
+            if (url == null) { message = "The in-game plugin files are missing from this download. Download the release again, or install the plugin later from the manager (Settings → In-game Plugin)."; return false; }
+            try
+            {
+                string dir = Path.Combine(game, "plugins"); Directory.CreateDirectory(dir);
+                string tmp = Path.Combine(Path.GetTempPath(), "MxbPluginSetup"); Directory.CreateDirectory(tmp);
+                string file = Path.Combine(tmp, url.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "plugin.zip" : PluginFile);
+                if (File.Exists(url)) File.Copy(url, file, true);
+                else throw new Exception("the plugin files are missing");
+                if (file.EndsWith(".zip"))
+                {
+                    string root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+                    using (var z = System.IO.Compression.ZipFile.OpenRead(file))
+                    {
+                        if (!z.Entries.Any(x => x.Name.Equals(PluginFile, StringComparison.OrdinalIgnoreCase))) throw new Exception("the download doesn't contain " + PluginFile);
+                        foreach (var x in z.Entries)
+                        {
+                            if (string.IsNullOrEmpty(x.Name)) continue;
+                            string rel = x.FullName.Replace('/', '\\');
+                            if (rel.StartsWith("plugins\\", StringComparison.OrdinalIgnoreCase)) rel = rel.Substring(8);
+                            string dest = Path.GetFullPath(Path.Combine(dir, rel));
+                            if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+                            Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                            System.IO.Compression.ZipFileExtensions.ExtractToFile(x, dest, true);
+                        }
+                    }
+                }
+                else File.Copy(file, Path.Combine(dir, PluginFile), true);
+                string off = Path.Combine(dir, PluginFile + ".disabled"); if (File.Exists(off)) File.Delete(off);
+                try { Directory.Delete(tmp, true); } catch { }
+                message = "✓  In-game plugin " + ver + " installed in\n" + dir;
+                return true;
+            }
+            catch (Exception e) { message = "Installing the plugin failed: " + e.Message; return false; }
         }
 
         Page SteamPage()
@@ -301,7 +422,7 @@ namespace MxbSetup
             return new Page
             {
                 Nav = "Steam game", Title = "MX Bikes on Steam", Sub = "The game you play with", Body = f, OnShow = CheckSteam,
-                CanLeave = () => steamFound || MessageBox.Show(this, "MX Bikes from Steam wasn't found on this PC.\n\nThat's OK if this PC only HOSTS the server and you play from another PC.\n\nContinue anyway?", "MX Bikes not found", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes
+                CanLeave = () => steamFound || (!ManagerMode && Warn2("The in-game plugin goes into MX Bikes from Steam, which wasn't found on this PC. Install it from Steam, then click Check again.")) || ManagerMode && MessageBox.Show(this, "MX Bikes from Steam wasn't found on this PC.\n\nThat's OK if this PC only HOSTS the server and you play from another PC.\n\nContinue anyway?", "MX Bikes not found", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes
             };
         }
 
@@ -407,6 +528,7 @@ namespace MxbSetup
         }
 
         void Warn(string msg) { MessageBox.Show(this, msg, "Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        bool Warn2(string msg) { Warn(msg); return false; }
 
         static string FindExistingInstall()
         {
@@ -775,7 +897,7 @@ namespace MxbSetup
                         "\nAdmin name: " + tAdmin.Text.Trim() + "     Ports: " + Port(tPublic) + " / " + Port(tGame) + "     Panel: http://127.0.0.1:" + Port(tWeb) +
                         "\n" + (cFirewall.Checked ? "Will open the Windows Firewall for the server." : "Won't change the Windows Firewall.") +
                         (cDesktop.Checked ? "\nWill add a desktop shortcut." : "");
-                    if (installed) Go(cur + 1);
+                    if (installed) Go(pages.Count - 1);
                 },
                 CanLeave = () => { if (installed) return true; RunInstall(); return false; }
             };
@@ -789,7 +911,7 @@ namespace MxbSetup
             SetBusy(true); bNext.Text = "Installing…";
             string server = ServerDir, mgr = ManagerDir, admin = tAdmin.Text.Trim();
             int pub = Port(tPublic), game = Port(tGame), web = Port(tWeb);
-            bool fw = cFirewall.Checked, desk = cDesktop.Checked, start = cStartMenu.Checked;
+            bool fw = cFirewall.Checked, desk = cDesktop.Checked, start = cStartMenu.Checked, withPlugin = WithPlugin;
             new Thread(() =>
             {
                 string err = null;
@@ -800,7 +922,15 @@ namespace MxbSetup
                     Log("  " + n + " files copied.");
 
                     Log("Saving settings (config.json) …");
-                    WriteConfig(mgr, server, admin, pub, game, web);
+                    WriteConfig(mgr, server, admin, pub, game, web, withPlugin);
+
+                    if (withPlugin)
+                    {
+                        Log("Installing the in-game plugin …");
+                        string pm; bool pok = InstallPlugin(out pm);
+                        Log("  " + pm.Replace("\n", " "));
+                        if (!pok) Log("  The manager installs it by itself once it's available (Settings → In-game Plugin).");
+                    }
 
                     string launcher = Path.Combine(mgr, "MxbManager.exe");   // it brings up a running manager by itself
                     try { string old = Path.Combine(mgr, "MXB Manager.exe"); if (File.Exists(old)) { File.Delete(old); Log("Removed the old launcher (MXB Manager.exe)."); } } catch { }
@@ -872,7 +1002,7 @@ namespace MxbSetup
             return n;
         }
 
-        static void WriteConfig(string mgr, string server, string admin, int pub, int game, int web)
+        static void WriteConfig(string mgr, string server, string admin, int pub, int game, int web, bool withPlugin)
         {
             string path = Path.Combine(mgr, "config.json");
             var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
@@ -887,6 +1017,12 @@ namespace MxbSetup
             c["DefaultAdmin"] = admin;
             c["AutoStartServer"] = false;    // the manager never starts the server by itself; click Start
             if (!c.ContainsKey("OpenBrowser")) c["OpenBrowser"] = true;
+            // the in-game plugin: "Wanted" makes the manager install it once it's released
+            var pl = c.ContainsKey("Plugin") ? c["Plugin"] as Dictionary<string, object> : null;
+            if (pl == null) pl = new Dictionary<string, object>();
+            pl["Wanted"] = withPlugin;
+            if (withPlugin) pl["Enabled"] = true;
+            c["Plugin"] = pl;
             File.WriteAllText(path, js.Serialize(c));
         }
 
@@ -948,7 +1084,13 @@ namespace MxbSetup
         Page DonePage()
         {
             var f = Flow();
-            f.Controls.Add(P("Your MX Bikes server is set up.", 12f, FontStyle.Bold, Good));
+            lDoneTitle = P("Your MX Bikes server is set up.", 12f, FontStyle.Bold, Good);
+            f.Controls.Add(lDoneTitle);
+            var pf = Flow(); donePlugin = pf; pf.Visible = false;
+            pf.Controls.Add(P("Start MX Bikes from Steam like normal. On servers that use the MXB Server Manager, press F8 for the in-game menu. Kick and ban notices, and joining through playit from the server list, work by themselves.\n\nTo remove the plugin, delete " + PluginFile + " from your Steam MX Bikes plugins folder."));
+            f.Controls.Add(pf);
+            var sf = Flow(); doneServer = sf; f.Controls.Add(sf);
+            f = sf;
             f.Controls.Add(H("How to run your server"));
             f.Controls.Add(P("1.  Open \"MXB Server Manager\" (desktop or Start menu). The control panel opens in its own window.\n2.  Click Start in the panel. The MX Bikes server window opens: choose your track and event settings there and start the event.\n3.  Keep the manager running while people play. Closing the panel window keeps it running in the tray (by the clock).\n4.  Tell your players how to join: on the Dashboard, open \"Player join kit\", paste your playit address, then send players the join file and the message it makes."));
             f.Controls.Add(H("What your players need"));
@@ -962,12 +1104,23 @@ namespace MxbSetup
             f.Controls.Add(Row(Btn("Join the Discord", delegate { Open(Program.DiscordUrl); }), Btn("GitHub", delegate { Open(Program.GitHubUrl); }), Btn("Email", delegate { Open("mailto:" + Program.Email); })));
             cRunNow = new CheckBox { Text = "Open the MXB Server Manager now", Checked = true, AutoSize = true, Margin = new Padding(0, 10, 0, 0), Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
             f.Controls.Add(cRunNow);
-            return new Page { Nav = "Done", Title = "All done!", Sub = "Enjoy your server", Body = f, NextText = "Finish" };
+            return new Page
+            {
+                Nav = "Done", Title = "All done!", Sub = "Enjoy your server", Body = (Control)doneServer.Parent, NextText = "Finish",
+                OnShow = () =>
+                {
+                    bool m = ManagerMode;
+                    doneServer.Visible = m; donePlugin.Visible = !m; cRunNow.Visible = m;
+                    if (!m) cRunNow.Checked = false;
+                    lDoneTitle.Text = m ? "Your MX Bikes server is set up." : pluginInstalled ? "The in-game plugin is installed." : "Nothing was installed.";
+                    lDoneTitle.ForeColor = !m && !pluginInstalled ? Bad : Good;
+                }
+            };
         }
 
         void Finish()
         {
-            if (cRunNow.Checked)
+            if (cRunNow.Checked && ManagerMode)
             {
                 try { Process.Start(new ProcessStartInfo(Path.Combine(ManagerDir, "MxbManager.exe")) { WorkingDirectory = ManagerDir, UseShellExecute = true }); }
                 catch (Exception e) { Warn("Couldn't open the manager: " + e.Message); }

@@ -1,5 +1,6 @@
 @echo off
-rem Builds MxbManager.exe and setup\Setup.exe with the C# compiler that ships with Windows (.NET Framework 4.8) - nothing to install.
+rem Builds MxbManager.exe and setup\Setup.exe with the C# compiler that ships with Windows (.NET Framework 4.8) - nothing to install -
+rem and the in-game plugin (ingame-plugin\build.bat, needs Visual Studio with C++).
 rem Used by GitHub Actions for releases too (.github\workflows\release.yml).
 cd /d "%~dp0"
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
@@ -21,4 +22,6 @@ if errorlevel 1 (echo BUILD FAILED: MxbManager.exe & exit /b 1)
  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
  setup\Setup.cs setup\SetupInfo.cs src\Trust.cs
 if errorlevel 1 (echo BUILD FAILED: Setup.exe & exit /b 1)
-echo Built MxbManager.exe and setup\Setup.exe
+call ingame-plugin\build.bat || (echo BUILD FAILED: in-game plugin & exit /b 1)
+cd /d "%~dp0"
+echo Built MxbManager.exe, setup\Setup.exe and ingame-plugin\build\mxbmanager.dlo

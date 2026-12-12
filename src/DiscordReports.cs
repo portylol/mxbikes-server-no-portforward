@@ -208,6 +208,54 @@ namespace MxbManager
             return ch != null && ch.ContainsKey("id") && Http("POST", Api + "/channels/" + ch["id"] + "/messages", new Dictionary<string, object> { { "embeds", new object[] { embed } } }, true) != null;
         }
 
+        // ------------------------------------------------------------ in-game reports (MXB In-game Plugin)
+        /// <summary>The channel in-game reports go to: Plugin.ReportChannelId, else the /reportplayer channel, else null.</summary>
+        public static string InGameReportChannel()
+        {
+            var p = Program.Cfg.Plugin ?? new PluginConfig();
+            if (Links.Valid(p.ReportChannelId)) return p.ReportChannelId.Trim();
+            if (Links.Valid(C.ReportChannelId)) return C.ReportChannelId.Trim();
+            return null;
+        }
+
+        /// <summary>Posts an in-game report to Discord in the background (never blocks the caller). Failures go to Events.</summary>
+        public static void PostInGameReport(string riderName, int riderNum, string riderGuid, string fromName, int fromNum, string fromGuid, string reason, string server, string track)
+        {
+            var p = Program.Cfg.Plugin ?? new PluginConfig();
+            if (!p.ReportsToDiscord || !connected) return;
+            string ch = InGameReportChannel();
+            if (ch == null) return;
+            string ping = Links.Valid(p.ReportPingRoleId) ? p.ReportPingRoleId.Trim() : null;
+            long t = U.Now();
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Func<string, int, string, string> who = (name, num, guid) =>
+                    {
+                        string s = "**" + Esc(name) + "**" + (num >= 0 ? " · `#" + num + "`" : "") + "\nGUID `" + guid + "`";
+                        try { var rec = ServerLog.GetRecord(guid); if (rec != null && Links.Valid(rec.DiscordId)) s += "\n<@" + rec.DiscordId.Trim() + ">"; } catch { }
+                        return s;
+                    };
+                    var f = new List<object>();
+                    f.Add(Field("Reported rider", who(riderName, riderNum, riderGuid), true));
+                    f.Add(Field("Reported by", who(fromName, fromNum, fromGuid), true));
+                    f.Add(Field("Reason", Esc(reason), false));
+                    f.Add(Field("Server", Esc(server), true));
+                    f.Add(Field("Track", string.IsNullOrEmpty(track) ? "-" : Esc(track), true));
+                    f.Add(Field("Time", "<t:" + (t / 1000) + ":f>", true));
+                    var embed = new Dictionary<string, object> { { "title", "In-game report" }, { "color", 0xE67E22 }, { "fields", f.ToArray() },
+                        { "footer", new Dictionary<string, object> { { "text", "Sent from the MXB In-game Plugin" } } }, { "timestamp", DateTimeOffset.FromUnixTimeMilliseconds(t).ToString("o") } };
+                    var msg = new Dictionary<string, object> { { "embeds", new object[] { embed } } };
+                    if (ping != null) { msg["content"] = "<@&" + ping + ">"; msg["allowed_mentions"] = new Dictionary<string, object> { { "roles", new[] { ping } } }; }
+                    else msg["allowed_mentions"] = new Dictionary<string, object> { { "parse", new string[0] } };
+                    var sent = Http("POST", Api + "/channels/" + ch + "/messages", msg, true);
+                    if (sent == null) Events.Add("warn", "plugin", "Couldn't post an in-game report to Discord: " + lastHttpError);
+                }
+                catch (Exception e) { Events.Add("warn", "plugin", "Couldn't post an in-game report to Discord: " + e.Message); }
+            });
+        }
+
         /// <summary>Report history for the manager.</summary>
         public static object ReportList()
         {

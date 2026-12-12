@@ -86,11 +86,19 @@ Direct connect can't send a server password, so leave the password empty if play
 
 Commands include `/status`, `/players`, `/player`, `/link`, `/reportplayer`, `/warn`, `/unwarn`, `/kick`, `/tempban`, `/ban`, `/unban`, `/punishments`, `/say`, `/restart` and `/console`. Every command is logged with the Discord user who ran it.
 
+### Chat messages
+
+**Settings → Chat Messages**: messages the manager sends to game chat every few minutes, such as your rules, Discord invite or tips. One message per line; `|` splits a message over several chat lines; `{players}`, `{track}`, `{server}` and `{time}` are filled in. Random or in order, and optionally only while someone is on the server. **Send one now** tries it straight away.
+
+### Forcing player settings (MXB In-game Plugin)
+
+**Settings → Player Settings on Your Server**: force plugin settings (for example kick and ban notices) on everyone who joins. When a player with the plugin joins, it asks your server for its rules through the relay. Your manager answers, and the player gets a pop-up listing what you force, plus your message if you set one. Those switches are locked in their in-game MXB menu while they're on your server. The manager's Events show who joined with the plugin. This needs the relay (on by default); players without the plugin aren't affected.
+
 ### Linking Discord accounts
 
-1. In your Discord the player types `/link` with their in-game name, race number or GUID.
+1. In your Discord the player types `/link code:` with the link code from the plugin's MXB menu, Discord page (`MXB-XXXX-…`), or `/link player:` with their in-game name, race number or GUID.
 2. They join the server (or leave and join again) within 5 minutes. Only the owner of a GUID can connect with it, so that proves it's them. A few seconds after they connect, chat says they're linked, the bot DMs them, and they get the **Linked role** if you set one.
-3. `/unlink` in Discord removes it. Staff can unlink anyone with `/unlink player:<name>` or the button on the player card.
+3. **Only admins can remove a link**: `/unlink player:<name>` in Discord, **Remove that link** in a ticket, or the button on the player card. Players can't unlink themselves, so a link can't be dropped to dodge a ban.
 
 Staff can also link anyone by hand: open the player's card in the manager, click **Link Discord** and paste their Discord user ID (Developer Mode on → right-click the user → Copy User ID).
 
@@ -145,6 +153,32 @@ To see every mod action in Discord, add a log channel on the **Discord** tab and
 
 **Keep your bot token secret.** It is stored only in `config.json` on your PC, and the web page never shows it after it's saved. If it leaks, reset it in the Discord developer portal.
 
+## In-game plugin
+
+The MXB In-game Plugin for MX Bikes (source in [`ingame-plugin\`](ingame-plugin), released together with the manager as `MXB-Ingame-Plugin-<version>.zip`) works with your manager through the relay. Nothing else needs opening. Players with the plugin get:
+- **the MXB menu** (F8 by default, on a track): a home dashboard, **who's online with player cards** (the same fields as your Discord player card, using its visibility settings), **your server's info** (players, session, track, uptime, race length, weather, address and Discord), their settings, their Discord link code, and, for your admins, **in-game admin tools**.
+- **on-track widgets** they can move, resize or hide: your server (track, players, session), speed and gear, a lap timer, standings, their inputs and a track map.
+- **reports:** players can report a rider from their card. Reports show in Events (Alerts) and, with the Discord bot connected, are posted to Discord (**Settings → Tickets & Reports**: on by default, to the report log channel unless you pick an in-game report channel, with an optional role ping).
+- **private messages:** riders who both have the plugin can message each other on your server. The manager only passes them on: nothing is logged, saved or sent to Discord. Muted riders can't send, blocked words become `***`, and riders can turn them off for themselves. Turn them off for everyone with **Private messages between riders** (Settings → In-game Plugin, or the in-game Settings page).
+- **in-game admin tools:** admins type your in-game admin password, then warn, kick or ban players with preset or typed reasons, or send a message to everyone in the server chat. The password never travels: the plugin sends a one-time proof of it. Wrong passwords are logged, and 5 wrong tries lock that address out for 10 minutes.
+- **full-screen kick and ban notices** (who, why, until when) before they're removed, also when a banned player rejoins. Warnings show as a banner. Your kick and ban delay waits for the notice.
+- **joining your server through playit** straight from the in-game server list: your manager tells the plugin your playit address.
+
+Everything about the plugin is controlled from **Settings → In-game Plugin**:
+- **Install, update and remove:** install or update it with one click, or remove it. Downloads are checked against the release's `SHA256SUMS.txt` before they're installed. With automatic updates on, new versions install while MX Bikes is closed.
+- **Turn it on or off:** off renames the file so MX Bikes doesn't load it.
+- **Menu:** the menu key, and whether everyone on your server can open the menu.
+- **Admin password:** typed in the menu's Admin page before admin actions in the game. Only a hash is stored. **Quick reasons** are the reason buttons on that page.
+- **playit routing:** the server-list address and the playit address it routes to. When your router doesn't report your internet address, *Find my internet address* learns it with one STUN request (switch it off to type it yourself).
+- **Notices:** kick and ban notice times, and whether controls are locked during the notice.
+
+The manager writes these settings to `Documents\PiBoSo\MX Bikes\mxbmanager\plugin.ini`, which the plugin reads.
+
+The setup wizard asks what to install:
+- **Manager and plugin:** the manager installs the plugin.
+- **Manager only.**
+- **Plugin only:** for players who don't host.
+
 ## Whitelist-only mode
 
 Add players to the whitelist from the Players tab or a player's card, then turn on **Settings → Whitelist Mode**. Players who aren't on the list are told in chat and removed. The manager also sets the whitelist file in `server.ini`; restart the server after turning the mode on or off.
@@ -169,10 +203,12 @@ Everything below is in the source code in this repository; nothing is hidden or 
 | To | When | What is sent |
 |---|---|---|
 | `api.github.com` | When the control panel opens (switch: Settings → Updates & About → *Check for updates when the control panel opens*) and when you click Check for updates | Nothing about you or your server: it only reads the latest release's version number. |
-| `github.com` (release download) | Only when you click **Update now** | Nothing. The download is checked against the release's `SHA256SUMS.txt` before anything is replaced; once releases are code-signed, a signed manager only accepts an update signed by the same publisher. |
+| `github.com` (release download) | Only when you click **Update now**, or install/update the in-game plugin (by hand, or automatically while MX Bikes is closed if you turned plugin auto-updates on) | Nothing. The download is checked against the release's `SHA256SUMS.txt` before anything is replaced; once releases are code-signed, a signed manager only accepts an update signed by the same publisher. |
 | `discord.com`, `gateway.discord.gg` | Only if you turn the Discord bot on and give it your bot token | What the bot does for you: commands, log messages, DMs and roles in your own Discord server. |
 | Your Discord webhook URLs | Only for the log types you give a webhook | The log lines of those types. |
 | Your router (UPnP / NAT-PMP, inside your home network) | While the manager runs, if *Open the server ports on the router automatically* is on (default) | A request to forward the server's UDP ports; removed again when the manager closes. |
+| `stun.l.google.com`, `stun.cloudflare.com` (STUN) | At most every 30 minutes while the manager runs, only if your router didn't report your internet address and *Find my internet address* (Settings → In-game Plugin) is on | Nothing: one standard STUN request; the reply is the internet address it came from, used as the server-list address for the in-game plugin. |
+| MX Bikes players (in-game plugin) | While the manager runs, to players on your server who have the plugin | Through the relay port: server info, player list and cards (by your visibility settings), notices, reports to admins and relayed private messages. |
 | `www.mx-bikes.com` | Setup only, when you click to download the MX Bikes server | Nothing: it downloads PiBoSo's official installer and opens it for you. |
 | `github.com/playit-cloud` | Setup only, when you click to install playit | Nothing: it downloads playit's official installer and runs it only after Windows confirms its code signature. |
 
@@ -183,20 +219,21 @@ The control panel listens only on `127.0.0.1` (this PC). The traffic relay liste
 - **Windows Firewall**: the setup adds three *allow* rules named `MXB Server (…)` for the server ports, the game server and the manager, after Windows asks you for administrator permission. If you block an IP in the manager (running as administrator), it adds `MXBMGR Block <ip>` rules.
 - **The game server's files**: `server.ini` (`blacklist=` / `whitelist=` lines), `blacklist.txt` and `whitelist.txt`, and it starts and stops the server. Backups go in `backups\`.
 - **Shortcuts**: on the desktop and in the Start menu, if you choose them in the setup.
+- **MX Bikes' plugins folder** (only if you install the in-game plugin): `mxbmanager.dlo` and `mxbmanager_data\`, and its settings file `Documents\PiBoSo\MX Bikes\mxbmanager\plugin.ini`. What the plugin itself does is described in [`ingame-plugin\README.md`](ingame-plugin/README.md).
 - **Registry**: only read: where Steam is installed (to find MX Bikes) and whether playit is installed. Nothing is written.
 - **Administrator rights**: never needed to run. Windows asks only when you choose the firewall rules in the setup, *Run as administrator* in the manager, or Uninstall.
-- Nothing starts with Windows, no service or driver is installed, and it doesn't touch your Steam game.
+- Nothing starts with Windows and no service or driver is installed. It changes nothing in your Steam game except the plugin files above, if you install the plugin.
 
 **Uninstalling**
 
-Settings → Updates & About → **Uninstall…** removes the firewall rules (one administrator prompt), the router port openings and the shortcuts, puts bans back in the game's blacklist, closes the manager and shows its folder. Delete that folder yourself afterwards: it holds your settings and player data, so keep a copy if you might come back. Your MX Bikes server files aren't removed.
+Settings → Updates & About → **Uninstall…** removes the firewall rules (one administrator prompt), the router port openings and the shortcuts, puts bans back in the game's blacklist, closes the manager and shows its folder. Delete that folder yourself afterwards: it holds your settings and player data, so keep a copy if you might come back. Your MX Bikes server files aren't removed. The in-game plugin stays installed (it's for playing too): remove it first with Settings → In-game Plugin → Remove plugin if you want it gone.
 
 ## Checking a download
 
 Every release has a `SHA256SUMS.txt`. In PowerShell, in the folder with the zip:
 
 ```powershell
-Get-FileHash .\MXB-Server-Manager-*.zip -Algorithm SHA256
+Get-FileHash .\MXB-*.zip -Algorithm SHA256
 ```
 
 The hash must match the line in `SHA256SUMS.txt`. Releases are built from the source by GitHub Actions (see `.github/workflows/release.yml`), and carry GitHub's build attestation: `gh attestation verify <zip> --repo portylol/mxbikes-server-no-portforward` shows which commit and workflow made it.
@@ -207,13 +244,13 @@ Releases are built from this repository by GitHub Actions (`.github/workflows/re
 
 - Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 - Committers and reviewers: [portylol](https://github.com/portylol) (Aidyn). Approver for each signed release: [portylol](https://github.com/portylol).
-- Only programs built by the release workflow from this repository's source are signed. Third-party files (Microsoft's WebView2 DLLs) keep their own publisher's signature.
+- Only programs built by the release workflow from this repository's source are signed (`MxbManager.exe`, `Setup.exe` and the in-game plugin `mxbmanager.dlo`). Third-party files (Microsoft's WebView2 DLLs) keep their own publisher's signature.
 
-**Privacy:** apart from asking GitHub for the latest version number when the control panel opens (which sends nothing about you and can be switched off), this program doesn't transfer any information to other networked systems unless you set it up to (the Discord bot, webhooks) or click to (updates, downloads in the setup). The connections it makes, and what they carry, are listed under [What it does on your PC](#what-it-does-on-your-pc).
+**Privacy:** apart from asking GitHub for the latest version number when the control panel opens (which sends nothing about you and can be switched off), this program doesn't transfer any information to other networked systems unless you set it up to (the Discord bot, webhooks) or click to (updates, plugin installs, downloads in the setup). With the router not reporting your internet address, it also makes one STUN request every 30 minutes (switchable, sends nothing about you). The connections it makes, and what they carry, are listed under [What it does on your PC](#what-it-does-on-your-pc).
 
 ## Building from source
 
-The manager source is in `src\`, the control panel in `www\` and the setup wizard in `setup\`. Run **`build.bat`** to build `MxbManager.exe` and `setup\Setup.exe`: it uses the C# compiler that ships with Windows, so nothing extra needs installing. The app window uses Microsoft's WebView2 (the Edge engine that comes with Windows 10/11): its three DLLs from the official `Microsoft.Web.WebView2` NuGet package are in `lib\` (their hashes are in `THIRD_PARTY_NOTICES.txt`), and `build.bat` copies them next to the exe. Run **`package.bat`** to make the release zip and `SHA256SUMS.txt` in `dist\` (it never includes your config, players, stats or logs). Releases are made the same way by GitHub Actions from a version tag.
+The manager source is in `src\`, the control panel in `www\`, the setup wizard in `setup\` and the in-game plugin in `ingame-plugin\`. Run **`build.bat`** to build `MxbManager.exe`, `setup\Setup.exe` and the plugin. The manager and setup use the C# compiler that ships with Windows; the plugin needs Visual Studio 2019/2022 with *Desktop development with C++*. The app window uses Microsoft's WebView2 (the Edge engine that comes with Windows 10/11): its three DLLs from the official `Microsoft.Web.WebView2` NuGet package are in `lib\`, and `build.bat` copies them next to the exe. Run **`package.bat`** to make the release zips (manager and plugin) and `SHA256SUMS.txt` in `dist\` (it never includes your config, players, stats or logs). Releases are made the same way by GitHub Actions from a version tag.
 
 ## Notes and limits
 

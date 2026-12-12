@@ -1,0 +1,19 @@
+Third-party code and fonts in the MXB In-game Plugin
+====================================================
+
+Dear ImGui 1.91.9b (draws the in-game menu and widgets)
+  Source: https://github.com/ocornut/imgui, unchanged, in third_party\imgui\ of the source
+  Licence: MIT, Copyright (c) 2014-2025 Omar Cornut (third_party\imgui\LICENSE.txt)
+  Compiled into mxbmanager.dlo.
+
+Inter font (Inter-Regular.fnt, Inter-SemiBold.fnt in mxbmanager_data\fonts\)
+  Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  Licence: SIL Open Font License 1.1 (mxbmanager_data\fonts\OFL.txt)
+  Converted to MX Bikes' font format by the MXBMRP3 project (https://github.com/thomas4f/mxbmrp3, MIT).
+  SHA-256:
+    09e1dc6961709567e61588d0b84a435b0ff8a14f563a7f2cd784e8e45941f17c  Inter-Regular.fnt
+    39d09a316f65ce46edc07f741666372b8ba4f0c45d620afea44828b520bee8cc  Inter-SemiBold.fnt
+
+Everything else in mxbmanager.dlo is this project's own code under the MIT licence (LICENSE.txt), built from
+https://github.com/portylol/mxbikes-server-no-portforward (ingame-plugin\) with Microsoft's C++ compiler.
+It uses only Windows' own libraries. It's loaded by MX Bikes through PiBoSo's plugin interface.
